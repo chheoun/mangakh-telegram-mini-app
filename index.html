@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MangaKH catalogue</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#17151d;color:#f4eff5;font:15px system-ui,sans-serif}
+main{max-width:900px;margin:auto;padding:18px}h1{font-size:24px;margin:0 0 4px}p{margin:0 0 12px;color:#c7bdc8}
+form{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}input,select,button{font:inherit;border:1px solid #514652;border-radius:9px;padding:10px;background:#28232e;color:inherit}
+input{flex:1;min-width:130px}button{background:#ff713d;color:#17151d;font-weight:650;cursor:pointer}button:disabled{opacity:.6}
+#results{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px}
+article{background:#25202a;border:1px solid #39313d;border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+article img,.placeholder{width:100%;aspect-ratio:3/4;object-fit:cover;background:#322738;display:grid;place-items:center;color:#e5a077}
+.copy{padding:11px;display:flex;flex:1;flex-direction:column;gap:6px}strong{overflow-wrap:anywhere}.meta{font-size:12px;color:#c7bdc8}
+a{color:#ffae85;cursor:pointer;text-decoration:underline;margin-top:auto}#status{font-size:13px;color:#c7bdc8;margin:10px 0}
+</style>
+
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>
+window.__TELEGRAM_MINI_APP__=true;
+if(window.Telegram?.WebApp){
+  Telegram.WebApp.ready();
+  Telegram.WebApp.expand();
+}
+</script>
+<style>
+body{background:var(--tg-theme-bg-color,#17151d);color:var(--tg-theme-text-color,#f4eff5)}
+main{padding:14px;max-width:960px}
+button{background:var(--tg-theme-button-color,#ff713d);color:var(--tg-theme-button-text-color,#17151d)}
+</style>
+</head>
+<body>
+<main>
+<h1>MangaKH</h1><p>Explore manga and novels</p>
+<form id="search">
+<input id="query" placeholder="Title, author or genre" aria-label="Search catalogue">
+<select id="type" aria-label="Content type"><option value="all">All titles</option><option value="manga">Manga</option><option value="novel">Novels</option></select>
+<button id="submit">Search</button>
+</form>
+<div id="status" role="status"></div><section id="results" aria-label="Search results"></section>
+</main>
+<script type="module">
+const results=document.querySelector("#results"), status=document.querySelector("#status");
+const form=document.querySelector("#search"), submit=document.querySelector("#submit");
+let nextId=0;
+const pending=new Map();
+function notify(method,params){window.parent.postMessage({jsonrpc:"2.0",method,params},"*")}
+function request(method,params){
+  return new Promise((resolve,reject)=>{
+    const id=++nextId;
+    const timer=setTimeout(()=>{pending.delete(id);reject(new Error("Request timed out."))},20000);
+    pending.set(id,{resolve,reject,timer});
+    window.parent.postMessage({jsonrpc:"2.0",id,method,params},"*");
+  });
+}
+function render(data){
+  if(!data||!Array.isArray(data.items))return;
+  results.replaceChildren();
+  status.textContent="Showing "+data.items.length+" of "+data.total+" titles";
+  for(const item of data.items){
+    const card=document.createElement("article");
+    const placeholder=()=>{const el=document.createElement("div");el.className="placeholder";el.textContent="MangaKH";return el};
+    if(item.cover){
+      const image=document.createElement("img");image.src=item.cover;image.alt="";image.loading="lazy";
+      image.onerror=()=>image.replaceWith(placeholder());card.append(image);
+    }else card.append(placeholder());
+    const copy=document.createElement("div");copy.className="copy";
+    const title=document.createElement("strong");title.textContent=item.title;
+    const meta=document.createElement("div");meta.className="meta";meta.textContent=(item.type==="manga"?"Manga":"Novel")+(item.author?" · "+item.author:"");
+    const link=document.createElement("a");link.href=item.url;link.textContent="Read on MangaKH";
+    link.addEventListener("click",async event=>{
+      if(window.__TELEGRAM_MINI_APP__ && window.Telegram?.WebApp){
+        event.preventDefault();Telegram.WebApp.openLink(item.url);return;
+      }
+      if(window.parent===window){link.target="_blank";link.rel="noopener noreferrer";return}
+      event.preventDefault();
+      try{await request("ui/open-link",{url:item.url})}
+      catch{window.open(item.url,"_blank","noopener,noreferrer")}
+    });
+    copy.append(title,meta,link);card.append(copy);results.append(card);
+  }
+}
+window.addEventListener("message",event=>{
+  if(event.source!==window.parent)return;
+  const m=event.data;if(!m||m.jsonrpc!=="2.0")return;
+  if(typeof m.id==="number"&&pending.has(m.id)){
+    const p=pending.get(m.id);pending.delete(m.id);clearTimeout(p.timer);
+    if(m.error)p.reject(m.error);else p.resolve(m.result);
+  }else if(m.method==="ui/notifications/tool-result")render(m.params?.structuredContent);
+});
+const standalone=Boolean(window.__TELEGRAM_MINI_APP__)||window.parent===window;
+async function publicSearch(query,type){
+  const base="https://jfozstoueitmyulktpnq.supabase.co";
+  const key="sb_publishable_a1KmZNuuGU9ifnJH0wJqCw_4FGnSTVD";
+  const kinds=type==="all"?["manga","novel"]:[type];
+  const lists=await Promise.all(kinds.map(async kind=>{
+    const url=new URL(base+"/rest/v1/"+(kind==="manga"?"manga":"novels"));
+    url.search=new URLSearchParams({select:"id,title,author,genres,cover_path",is_published:"eq.true",order:"updated_at.desc",limit:"1000"});
+    const response=await fetch(url,{headers:{apikey:key}});
+    if(!response.ok)throw new Error("Catalogue unavailable. Please try again.");
+    return (await response.json()).map(row=>{
+      const link=new URL("https://mangafiree.netlify.app/");
+      link.searchParams.set("mkh_share",kind);link.searchParams.set("mkh_id",row.id);
+      const bucket=kind==="manga"?"manga-covers":"novel-covers";
+      return {id:row.id,type:kind,title:row.title||"Untitled",author:row.author||"",
+        genres:Array.isArray(row.genres)?row.genres:[],url:link.href,
+        cover:row.cover_path?base+"/storage/v1/object/public/"+bucket+"/"+row.cover_path.split("/").map(encodeURIComponent).join("/"):""};
+    });
+  }));
+  const terms=query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matches=lists.flat().filter(item=>{
+    const text=[item.title,item.author,...item.genres].join(" ").toLowerCase();
+    return terms.every(term=>text.includes(term));
+  });
+  return {items:matches.slice(0,30),total:matches.length};
+}
+const ready=standalone?Promise.resolve():request("ui/initialize",{appInfo:{name:"MangaKH",version:"1.0.0"},appCapabilities:{},protocolVersion:"2026-01-26"})
+  .then(()=>notify("ui/notifications/initialized",{})).catch(()=>{status.textContent="Could not connect to ChatGPT."});
+if(standalone){
+  publicSearch("","all").then(render).catch(error=>{status.textContent=error.message});
+}
+form.addEventListener("submit",async event=>{
+  event.preventDefault();submit.disabled=true;status.textContent="Searching…";
+  try{
+    await ready;
+    const args={query:document.querySelector("#query").value,type:document.querySelector("#type").value,limit:12};
+    if(standalone){render(await publicSearch(args.query,args.type));return}
+    const result=await request("tools/call",{name:"search_catalogue",arguments:args});
+    if(result.isError)throw new Error(result.content?.[0]?.text||"Search failed.");
+    render(result.structuredContent);
+  }catch(error){status.textContent=error.message||"Search failed."}
+  finally{submit.disabled=false}
+});
+</script>
+</body>
+</html>
